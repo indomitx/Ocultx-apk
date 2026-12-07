@@ -1,0 +1,72 @@
+name: Publicar APK
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, por ejemplo 1.0"
+        required: true
+        default: "1.0"
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm install
+      - name: Copiar modelo de rostros
+        run: |
+          mkdir -p www/fa/dist www/fa/model
+          cp node_modules/@vladmandic/face-api/dist/face-api.js www/fa/dist/
+          cp node_modules/@vladmandic/face-api/model/ssd_mobilenetv1_model* www/fa/model/
+          cp node_modules/@vladmandic/face-api/model/tiny_face_detector_model* www/fa/model/
+      - run: npx cap add android
+      - name: Icono y version
+        env:
+          VERSION: ${{ inputs.version }}
+          RUN: ${{ github.run_number }}
+        run: |
+          pip install -q pillow
+          cat > icono.py <<'EOF'
+          from PIL import Image
+          import glob
+          im = Image.open('www/icon-512.png').convert('RGB')
+          for d in glob.glob('android/app/src/main/res/mipmap-*'):
+              for n in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
+                  try:
+                      t = Image.open(d + '/' + n)
+                      im.resize(t.size).save(d + '/' + n)
+                  except Exception:
+                      pass
+          EOF
+          python3 icono.py
+          echo '<?xml version="1.0" encoding="utf-8"?><resources><color name="ic_launcher_background">#E7EAEE</color></resources>' > android/app/src/main/res/values/ic_launcher_background.xml
+          sed -i "s/versionCode 1/versionCode $RUN/; s/versionName \"1.0\"/versionName \"$VERSION\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+      - run: npx cap sync android
+      - run: cd android && chmod +x gradlew && ./gradlew assembleRelease
+      - name: Firmar
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KS_B64" || { echo "Falta el secreto KEYSTORE_B64"; exit 1; }
+          echo "$KS_B64" | base64 -d > ocultx.jks
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          "$BT/zipalign" -p -f 4 "$APK" alineado.apk
+          "$BT/apksigner" sign --ks ocultx.jks --ks-pass env:KS_PW --key-pass env:KS_PW --out Ocultx.apk alineado.apk
+          "$BT/apksigner" verify --print-certs Ocultx.apk | head -3
+          rm -f ocultx.jks
+      - name: Crear release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: gh release create "v$VERSION" Ocultx.apk --title "Ocultx $VERSION" --notes "Instalable en Android. Si ya tienes Ocultx instalado, se actualiza encima."
