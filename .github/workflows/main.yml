@@ -1,1 +1,49 @@
-
+name: Construir APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm install
+      - name: Copiar modelo de rostros
+        run: |
+          mkdir -p www/fa/dist www/fa/model
+          cp node_modules/@vladmandic/face-api/dist/face-api.js www/fa/dist/
+          cp node_modules/@vladmandic/face-api/model/ssd_mobilenetv1_model* www/fa/model/
+          cp node_modules/@vladmandic/face-api/model/tiny_face_detector_model* www/fa/model/
+      - run: npx cap add android
+      - name: Icono
+        run: |
+          pip install -q pillow
+          cat > icono.py <<'EOF'
+          from PIL import Image
+          import glob
+          im = Image.open('www/icon-512.png').convert('RGB')
+          for d in glob.glob('android/app/src/main/res/mipmap-*'):
+              for n in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
+                  try:
+                      t = Image.open(d + '/' + n)
+                      im.resize(t.size).save(d + '/' + n)
+                  except Exception:
+                      pass
+          EOF
+          python3 icono.py
+          echo '<?xml version="1.0" encoding="utf-8"?><resources><color name="ic_launcher_background">#E7EAEE</color></resources>' > android/app/src/main/res/values/ic_launcher_background.xml
+      - run: npx cap sync android
+      - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk Ocultx.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ocultx
+          path: Ocultx.apk
